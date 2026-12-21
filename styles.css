@@ -1,0 +1,33 @@
+:root {
+      --emerald-900: #064e3b;
+      --emerald-800: #065f46;
+      --emerald-700: #047857;
+      --amber-600: #d97706;
+      --amber-500: #f59e0b;
+    }
+    html, body {
+      font-family: 'Tajawal', 'Cairo', 'Segoe UI', 'Tahoma', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      scroll-behavior: smooth;
+    }
+    .hero-scrim {
+      background: linear-gradient(270deg, rgba(6, 78, 59, 0.94) 0%, rgba(6, 78, 59, 0.80) 52%, rgba(15, 23, 42, 0.58) 100%);
+    }
+    .nav-active {
+      color: #065f46;
+      background-color: #ecfdf5;
+      font-weight: 700;
+    }
+    .fade-in { animation: fadeIn 0.22s ease-out; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .card-hover { transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
+    .card-hover:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 24px -10px rgba(6, 78, 59, 0.16);
+      border-color: #a7f3d0;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
