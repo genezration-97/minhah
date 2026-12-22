@@ -2,8 +2,8 @@
        إعدادات الربط — ضع مفاتيحك الحقيقية هنا ليعمل الموقع مباشرة مع Supabase
        ===================================================================== */
     const MIHNA_CONFIG = {
-      SUPABASE_URL: 'YOUR_SUPABASE_URL',                     // مثال: https://xxxxxxxxxxxx.supabase.co
-      SUPABASE_ANON_KEY: 'YOUR_SUPABASE_ANON_KEY',           // مفتاح anon public من إعدادات API في Supabase
+      SUPABASE_URL: 'https://bcxwdrqsblqafytzopfu.supabase.co',                     // مثال: https://xxxxxxxxxxxx.supabase.co
+      SUPABASE_ANON_KEY: 'sb_publishable_N9v55kRYCyd36M1HjkvusA_E43rH2jB',           // مفتاح anon public من إعدادات API في Supabase
       SUPABASE_STORAGE_BUCKET: 'worker-photos',              // اسم الـ Bucket لرفع صور العمال
       MOYASAR_PUBLISHABLE_KEY: 'YOUR_MOYASAR_PUBLISHABLE_KEY', // اختياري: للتفعيل المباشر لاحقاً (pk_test_... أو pk_live_...)
       BANK_NAME: 'مصرف الراجحي',
@@ -12,9 +12,9 @@
 
     const IS_SUPABASE_CONFIGURED =
       Boolean(window.supabase) &&
-      MIHNA_CONFIG.SUPABASE_URL.startsWith('https://') &&
+      MIHNA_CONFIG.SUPABASE_URL.startsWith('https://bcxwdrqsblqafytzopfu.supabase.co') &&
       MIHNA_CONFIG.SUPABASE_ANON_KEY.length > 20 &&
-      !MIHNA_CONFIG.SUPABASE_URL.includes('YOUR_');
+      !MIHNA_CONFIG.SUPABASE_URL.includes('https://bcxwdrqsblqafytzopfu.supabase.co');
 
     const db = IS_SUPABASE_CONFIGURED
       ? window.supabase.createClient(MIHNA_CONFIG.SUPABASE_URL, MIHNA_CONFIG.SUPABASE_ANON_KEY)
