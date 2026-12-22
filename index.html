@@ -4,10 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>منصة مهنة | نسخة جاهزة للربط مع Supabase</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <!-- 1. المكتبات الخارجية أولاً -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css" />
+
+  <!-- 2. إعدادات Supabase ثم ملف المنطق الرئيسي -->
+  <script>
+    window.__MIHNA_ENV__ = {
+      SUPABASE_URL: "https://bcxwdrqsblqafytzopfu.supabase.co",
+      SUPABASE_ANON_KEY: "sb_publishable_N9v55kRYCyd36M1HjkvusA_E43rH2jB"
+    };
+  </script>
+  <script src="./script.js"></script>
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -23,6 +35,300 @@
             <path d="M10 14h4"></path>
           </svg>
         </span>
+        <span class="font-bold text-slate-900 text-lg">مهنة</span>
+      </button>
+
+      <!-- Auth Controls in Header -->
+      <div class="flex items-center gap-2 shrink-0">
+        <span id="auth-user-email" class="hidden sm:inline text-sm text-slate-600 font-medium"></span>
+
+        <button
+          type="button"
+          id="auth-open-btn"
+          class="px-4 py-2 rounded-xl bg-emerald-800 text-white text-sm font-medium hover:bg-emerald-900 transition shadow-sm"
+        >
+          تسجيل الدخول
+        </button>
+
+        <button
+          type="button"
+          id="auth-logout-btn"
+          class="hidden px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-sm font-medium hover:bg-slate-50 transition"
+        >
+          تسجيل الخروج
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1">
+    <!-- محتوى منصتك الأساسي يوضع هنا -->
+  </main>
+
+  <!-- Login / Sign Up Modal -->
+  <div
+    id="auth-modal"
+    class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="auth-modal-title"
+  >
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-6 relative">
+      <button
+        type="button"
+        id="auth-close-btn"
+        aria-label="إغلاق"
+        class="absolute top-4 end-4 w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition"
+      >
+        ✕
+      </button>
+
+      <h2 id="auth-modal-title" class="text-xl font-bold text-slate-900 mb-1">
+        تسجيل الدخول
+      </h2>
+      <p id="auth-modal-subtitle" class="text-sm text-slate-500 mb-5">
+        أدخل بريدك الإلكتروني وكلمة المرور للمتابعة في منصة مهنة.
+      </p>
+
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label for="auth-email" class="block text-sm font-medium text-slate-700 mb-1">
+            البريد الإلكتروني
+          </label>
+          <input
+            id="auth-email"
+            name="email"
+            type="email"
+            required
+            autocomplete="email"
+            placeholder="you@example.com"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+          />
+        </div>
+
+        <div>
+          <label for="auth-password" class="block text-sm font-medium text-slate-700 mb-1">
+            كلمة المرور
+          </label>
+          <input
+            id="auth-password"
+            name="password"
+            type="password"
+            required
+            minlength="6"
+            autocomplete="current-password"
+            placeholder="••••••••"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+          />
+        </div>
+
+        <p id="auth-feedback" class="hidden text-sm rounded-xl px-3 py-2"></p>
+
+        <button
+          type="submit"
+          id="auth-submit-btn"
+          class="w-full py-2.5 rounded-xl bg-emerald-800 text-white text-sm font-semibold hover:bg-emerald-900 transition disabled:opacity-60"
+        >
+          دخول
+        </button>
+      </form>
+
+      <div class="mt-4 pt-4 border-t border-slate-100 text-center text-sm text-slate-600">
+        <span id="auth-toggle-text">ليس لديك حساب؟</span>
+        <button
+          type="button"
+          id="auth-toggle-mode"
+          class="font-semibold text-emerald-800 hover:underline ms-1"
+        >
+          إنشاء حساب جديد
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth Logic & Session Handler -->
+  <script>
+    let authMode = "signin"; // "signin" | "signup"
+
+    function getAuthClient() {
+      if (!window.db?.auth) {
+        throw new Error("عميل Supabase غير مهيأ؛ تحقق من تحميل supabase-js ثم script.js.");
+      }
+      return window.db.auth;
+    }
+
+    async function signInWithEmail(email, password) {
+      const auth = getAuthClient();
+      const { data, error } = await auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (error) throw error;
+      return data;
+    }
+
+    async function signUpWithEmail(email, password) {
+      const auth = getAuthClient();
+      const { data, error } = await auth.signUp({
+        email: email.trim(),
+        password,
+      });
+      if (error) throw error;
+      return data;
+    }
+
+    async function signOutUser() {
+      const auth = getAuthClient();
+      const { error } = await auth.signOut();
+      if (error) throw error;
+    }
+
+    function setAuthFeedback(message, type = "error") {
+      const el = document.getElementById("auth-feedback");
+      if (!el) return;
+      el.textContent = message;
+      el.className =
+        type === "success"
+          ? "text-sm rounded-xl px-3 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200"
+          : "text-sm rounded-xl px-3 py-2 bg-red-50 text-red-700 border border-red-200";
+    }
+
+    function clearAuthFeedback() {
+      const el = document.getElementById("auth-feedback");
+      if (!el) return;
+      el.textContent = "";
+      el.className = "hidden";
+    }
+
+    function updateAuthUI(session) {
+      const user = session?.user || null;
+      const emailEl = document.getElementById("auth-user-email");
+      const openBtn = document.getElementById("auth-open-btn");
+      const logoutBtn = document.getElementById("auth-logout-btn");
+
+      if (user) {
+        if (emailEl) {
+          emailEl.textContent = user.email || "";
+          emailEl.classList.remove("hidden");
+        }
+        openBtn?.classList.add("hidden");
+        logoutBtn?.classList.remove("hidden");
+      } else {
+        if (emailEl) {
+          emailEl.textContent = "";
+          emailEl.classList.add("hidden");
+        }
+        openBtn?.classList.remove("hidden");
+        logoutBtn?.classList.add("hidden");
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      const modal = document.getElementById("auth-modal");
+      const openBtn = document.getElementById("auth-open-btn");
+      const closeBtn = document.getElementById("auth-close-btn");
+      const logoutBtn = document.getElementById("auth-logout-btn");
+      const toggleBtn = document.getElementById("auth-toggle-mode");
+      const toggleText = document.getElementById("auth-toggle-text");
+      const modalTitle = document.getElementById("auth-modal-title");
+      const submitBtn = document.getElementById("auth-submit-btn");
+      const loginForm = document.getElementById("login-form");
+
+      const openModal = () => {
+        clearAuthFeedback();
+        modal?.classList.remove("hidden");
+      };
+      const closeModal = () => {
+        modal?.classList.add("hidden");
+      };
+
+      openBtn?.addEventListener("click", openModal);
+      closeBtn?.addEventListener("click", closeModal);
+      modal?.addEventListener("click", (e) => {
+        if (e.target === modal) closeModal();
+      });
+
+      toggleBtn?.addEventListener("click", () => {
+        authMode = authMode === "signin" ? "signup" : "signin";
+        clearAuthFeedback();
+        if (authMode === "signup") {
+          modalTitle.textContent = "إنشاء حساب جديد";
+          submitBtn.textContent = "إنشاء الحساب";
+          toggleText.textContent = "لديك حساب بالفعل؟";
+          toggleBtn.textContent = "تسجيل الدخول";
+        } else {
+          modalTitle.textContent = "تسجيل الدخول";
+          submitBtn.textContent = "دخول";
+          toggleText.textContent = "ليس لديك حساب؟";
+          toggleBtn.textContent = "إنشاء حساب جديد";
+        }
+      });
+
+      logoutBtn?.addEventListener("click", async () => {
+        try {
+          await signOutUser();
+        } catch (err) {
+          console.error("[Mihna Auth] Logout error:", err);
+        }
+      });
+
+      loginForm?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        clearAuthFeedback();
+
+        const email = loginForm.querySelector('[name="email"]')?.value || "";
+        const password = loginForm.querySelector('[name="password"]')?.value || "";
+
+        submitBtn.disabled = true;
+        const prevLabel = submitBtn.textContent;
+        submitBtn.textContent = "جارٍ المعالجة...";
+
+        try {
+          if (authMode === "signup") {
+            const data = await signUpWithEmail(email, password);
+            if (data?.session) {
+              setAuthFeedback("تم إنشاء الحساب وتسجيل الدخول بنجاح.", "success");
+              setTimeout(closeModal, 600);
+            } else {
+              setAuthFeedback(
+                "تم إنشاء الحساب! يرجى التحقق من بريدك الإلكتروني لتفعيل الحساب.",
+                "success"
+              );
+            }
+          } else {
+            await signInWithEmail(email, password);
+            setAuthFeedback("تم تسجيل الدخول بنجاح.", "success");
+            setTimeout(closeModal, 500);
+          }
+          loginForm.reset();
+        } catch (err) {
+          setAuthFeedback(err?.message || "حدث خطأ أثناء المصادقة. حاول مرة أخرى.");
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevLabel;
+        }
+      });
+
+      // فحص الجلسة الحالية والاستماع للتغييرات
+      if (window.db?.auth) {
+        const { data } = await window.db.auth.getSession();
+        updateAuthUI(data?.session || null);
+
+        window.db.auth.onAuthStateChange((event, session) => {
+          console.log("[Mihna Auth] State changed:", event);
+          updateAuthUI(session);
+          if (event === "SIGNED_IN") {
+            closeModal();
+          }
+        });
+      } else {
+        console.warn("[Mihna Auth] window.db.auth is not available yet.");
+      }
+    });
+  </script>
+</body>
+</html>
         <div>
           <span class="block text-lg font-extrabold text-emerald-900 leading-none">مهنة</span>
           <span class="block text-[11px] text-slate-500 mt-0.5">السعودية × اليمن</span>
