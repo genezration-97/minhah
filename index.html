@@ -18,6 +18,14 @@
       SUPABASE_URL: "https://bcxwdrqsblqafytzopfu.supabase.co",
       SUPABASE_ANON_KEY: "sb_publishable_N9v55kRYCyd36M1HjkvusA_E43rH2jB"
     };
+
+    // إنشاء عميل Supabase مباشرة على window.db
+    window.db = window.supabase.createClient(
+      window.__MIHNA_ENV__.SUPABASE_URL,
+      window.__MIHNA_ENV__.SUPABASE_ANON_KEY
+    );
+  </script>
+  <script src="./script.js"></script>
   </script>
   <script src="./script.js"></script>
 </head>
