@@ -7,9 +7,31 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
   <!-- 1. المكتبات الخارجية أولاً -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+   <script>
+  (function () {
+    const queue = [];
+    window.__mihnaNavQueue = queue;
+    if (typeof window.navigateTo !== 'function') {
+      window.navigateTo = function (routeOrSectionId, role = null) {
+        if (typeof window.__mihnaNavigateImpl === 'function') {
+          return window.__mihnaNavigateImpl(routeOrSectionId, role);
+        }
+        queue.push({ routeOrSectionId, role });
+        if (role) sessionStorage.setItem('mihna_selected_role', role);
+        const el = document.getElementById(routeOrSectionId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          el.classList.remove('hidden');
+        }
+      };
+    }
+  })();
+</script>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script type="module" src="./assets/mihna-app.js"></script>
+  <script type="module" src="./mihna-app.js"></script>          
+  <script defer src="./assets/mihna-ui-fallback.js"></script>
   <link rel="stylesheet" href="styles.css" />
 
   <!-- 2. إعدادات Supabase ثم ملف المنطق الرئيسي -->
@@ -27,50 +49,621 @@
   </script>
   <script src="./script.js"></script>
   </script>
-  <script src="./script.js"></script>
+  <script>
+  (function () {
+    const ACCOUNT_KEY = "mihna_registered_account_v1";
+    const STORAGE_KEYS = {
+      facility: "mihna_facility_profile_v1",
+      applicants: "mihna_facility_applicants_v1",
+      worker: "mihna_worker_profile_v1",
+      messages: "mihna_worker_contact_requests_v1",
+    };
+
+    const readJson = (k, f) => {
+      try {
+        const r = localStorage.getItem(k);
+        return r ? JSON.parse(r) : f;
+      } catch {
+        return f;
+      }
+    };
+
+    const writeJson = (k, v) => {
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+      } catch {}
+    };
+
+    function showSection(sectionId) {
+      document.querySelectorAll(".view-section").forEach((s) => s.classList.add("hidden"));
+      const target = document.getElementById(sectionId);
+      if (target) {
+        target.classList.remove("hidden");
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+
+    async function getActiveAccount() {
+      // 1) تحقق من جلسة Supabase الحقيقية
+      if (window.db?.auth?.getUser) {
+        try {
+          const { data } = await window.db.auth.getUser();
+          const user = data?.user;
+          if (user) {
+            let role = user.user_metadata?.account_type || null;
+            if (!role && window.db?.from) {
+              const { data: prof } = await window.db
+                .from("profiles")
+                .select("account_type")
+                .eq("id", user.id)
+                .maybeSingle();
+              role = prof?.account_type || null;
+            }
+            if (role === "facility" || role === "worker") {
+              const acc = {
+                id: user.id,
+                email: user.email,
+                full_name: user.user_metadata?.full_name || "",
+                account_type: role,
+              };
+              writeJson(ACCOUNT_KEY, acc);
+              return acc;
+            }
+          }
+        } catch {}
+      }
+
+      // 2) تحقق من الحساب المسجل محلياً
+      const localAcc = readJson(ACCOUNT_KEY, null);
+      if (localAcc && (localAcc.account_type === "facility" || localAcc.account_type === "worker")) {
+        return localAcc;
+      }
+      return null;
+    }
+
+    function renderFacility(profile, applicants) {
+      const p = profile || {};
+      document.getElementById("fac-name").textContent = p.name || "—";
+      document.getElementById("fac-sector").textContent = p.sector || "—";
+      document.getElementById("fac-city").textContent = p.city || "—";
+      document.getElementById("fac-contact").textContent = p.contact || "—";
+      document.getElementById("fac-bio").textContent = p.bio || "—";
+
+      const list = Array.isArray(applicants) ? applicants : [];
+      document.getElementById("facility-applicants-count").textContent = `${list.length} متقدم`;
+      document.getElementById("facility-applicants-list").innerHTML = list.length
+        ? list.map((a) => `
+            <div class="p-4 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div class="font-bold text-slate-900">${a.worker_name || "عامل"}</div>
+                <div class="text-xs text-slate-500 mt-1">${a.city || "—"} • ${a.contact || "—"}</div>
+                ${a.note ? `<p class="text-sm text-slate-700 mt-2">${a.note}</p>` : ""}
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" data-app-id="${a.id}" data-decision="accepted" class="fac-decision-btn px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold">قبول</button>
+                <button type="button" data-app-id="${a.id}" data-decision="rejected" class="fac-decision-btn px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold">رفض</button>
+              </div>
+            </div>
+          `).join("")
+        : '<p class="text-sm text-slate-500">لا توجد طلبات تقديم للمنشأة حالياً.</p>';
+    }
+
+    function renderWorker(profile, messages) {
+      const p = profile || {};
+      document.getElementById("wrk-name").textContent = p.full_name || "—";
+      document.getElementById("wrk-role").textContent = p.specialty || "—";
+      document.getElementById("wrk-city").textContent = p.city || "—";
+      document.getElementById("wrk-contact").textContent = p.contact || "—";
+      document.getElementById("wrk-skills").textContent = p.skills || "—";
+      document.getElementById("wrk-bio").textContent = p.bio || "—";
+
+      const list = Array.isArray(messages) ? messages : [];
+      document.getElementById("worker-messages-count").textContent = `${list.length} طلب`;
+      document.getElementById("worker-messages-list").innerHTML = list.length
+        ? list.map((m) => `
+            <div class="p-4 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div class="font-bold text-slate-900">${m.facility_name || "منشأة"}</div>
+                <p class="text-sm text-slate-700 mt-1">${m.message || "طلب عمل وتواصل."}</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" data-msg-id="${m.id}" data-decision="accepted" class="wrk-decision-btn px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold">قبول الطلب</button>
+                <button type="button" data-msg-id="${m.id}" data-decision="rejected" class="wrk-decision-btn px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold">رفض</button>
+              </div>
+            </div>
+          `).join("")
+        : '<p class="text-sm text-slate-500">لا توجد رسائل أو طلبات تواصل من المنشآت حالياً.</p>';
+    }
+
+    async function openProfileOrAuth() {
+      const account = await getActiveAccount();
+      if (!account) {
+        showSection("view-auth");
+        return;
+      }
+
+      showSection("view-profile");
+      const badge = document.getElementById("profile-role-badge");
+      const subtitle = document.getElementById("profile-role-subtitle");
+      const facBox = document.getElementById("view-facility-dashboard");
+      const wrkBox = document.getElementById("view-worker-dashboard");
+
+      facBox?.classList.add("hidden");
+      wrkBox?.classList.add("hidden");
+
+      if (account.account_type === "facility") {
+        badge.textContent = "حساب منشأة";
+        subtitle.textContent = `مرحباً ${account.full_name || account.email || "بمنشأتك"} — لوحة المنشأة.`;
+        facBox?.classList.remove("hidden");
+        renderFacility(readJson(STORAGE_KEYS.facility, null), readJson(STORAGE_KEYS.applicants, []));
+      } else {
+        badge.textContent = "حساب عامل";
+        subtitle.textContent = `مرحباً ${account.full_name || account.email || "بك"} — لوحة العامل.`;
+        wrkBox?.classList.remove("hidden");
+        renderWorker(readJson(STORAGE_KEYS.worker, null), readJson(STORAGE_KEYS.messages, []));
+      }
+    }
+
+    const prevNav = window.navigateTo;
+    window.navigateTo = function (route) {
+      if (route === "profile" || route === "view-profile") {
+        openProfileOrAuth();
+        return;
+      }
+      if (typeof prevNav === "function") return prevNav(route);
+      showSection(route.startsWith("view-") ? route : "view-" + route);
+    };
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const signupForm = document.getElementById("mihna-signup-form");
+      const loginForm = document.getElementById("mihna-login-form");
+      const tabSignup = document.getElementById("tab-signup-btn");
+      const tabLogin = document.getElementById("tab-login-btn");
+
+      tabSignup?.addEventListener("click", () => {
+        signupForm.classList.remove("hidden");
+        loginForm.classList.add("hidden");
+      });
+      tabLogin?.addEventListener("click", () => {
+        loginForm.classList.remove("hidden");
+        signupForm.classList.add("hidden");
+      });
+
+      signupForm?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const role = fd.get("account_type"); // 'facility' أو 'worker'
+        const fullName = (fd.get("full_name") || "").toString().trim();
+        const email = (fd.get("email") || "").toString().trim();
+        const password = (fd.get("password") || "").toString();
+        const city = (fd.get("city") || "").toString().trim();
+        const contact = (fd.get("contact") || "").toString().trim();
+        const bio = (fd.get("bio") || "").toString().trim();
+
+        let userId = "local_" + Date.now();
+
+        if (window.db?.auth?.signUp) {
+          try {
+            const { data, error } = await window.db.auth.signUp({
+              email,
+              password,
+              options: { data: { account_type: role, full_name: fullName } },
+            });
+            if (!error && data?.user?.id) {
+              userId = data.user.id;
+              if (window.db?.from) {
+                await window.db.from("profiles").upsert({ id: userId, account_type: role, full_name: fullName });
+              }
+            }
+          } catch {}
+        }
+
+        const account = { id: userId, email, full_name: fullName, account_type: role };
+        writeJson(ACCOUNT_KEY, account);
+
+        if (role === "facility") {
+          writeJson(STORAGE_KEYS.facility, { name: fullName, sector: "", city, contact, bio });
+        } else {
+          writeJson(STORAGE_KEYS.worker, { full_name: fullName, specialty: "", city, contact, skills: "", bio });
+        }
+
+        await openProfileOrAuth();
+      });
+
+      loginForm?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const email = (fd.get("email") || "").toString().trim();
+        const password = (fd.get("password") || "").toString();
+        const errEl = document.getElementById("mihna-login-error");
+        errEl.classList.add("hidden");
+
+        if (window.db?.auth?.signInWithPassword) {
+          const { error } = await window.db.auth.signInWithPassword({ email, password });
+          if (error) {
+            errEl.textContent = "بيانات الدخول غير صحيحة أو الحساب غير موجود.";
+            errEl.classList.remove("hidden");
+            return;
+          }
+          await openProfileOrAuth();
+          return;
+        }
+
+        errEl.textContent = "لا يوجد حساب مسجل مسبقاً في هذا المتصفح. أنشئ حساباً جديداً أولاً.";
+        errEl.classList.remove("hidden");
+      });
+    });
+  })();
+</script>
+<script>
+  (function () {
+    const ROLE_KEY = "mihna_account_role_v1";
+    const ACCOUNT_KEY = "mihna_registered_account_v1";
+    const FAC_DATA_KEY = "mihna_facility_profile_v1";
+    const WRK_DATA_KEY = "mihna_worker_profile_v1";
+
+    const readJson = (k, fb) => {
+      try { return JSON.parse(localStorage.getItem(k) || "null") ?? fb; }
+      catch { return fb; }
+    };
+    const writeJson = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+    function getRole() {
+      const r = localStorage.getItem(ROLE_KEY);
+      if (r === "facility" || r === "worker") return r;
+      const acc = readJson(ACCOUNT_KEY, null);
+      return acc?.account_type === "facility" || acc?.account_type === "worker" ? acc.account_type : "facility";
+    }
+
+    function renderMedia() {
+      const role = getRole();
+      const data = readJson(role === "facility" ? FAC_DATA_KEY : WRK_DATA_KEY, {});
+      const avatarBox = document.getElementById("profile-avatar");
+      const coverBox = document.getElementById("profile-cover");
+
+      if (avatarBox) {
+        if (data.avatarUrl) {
+          avatarBox.innerHTML = `<img src="${data.avatarUrl}" alt="صورة الحساب" class="w-full h-full object-cover rounded-2xl" />`;
+        } else {
+          const initial = (data.name || data.full_name || "م").trim().charAt(0) || "م";
+          avatarBox.textContent = initial;
+        }
+      }
+
+      if (coverBox && data.coverUrl) {
+        coverBox.style.backgroundImage = `url("${data.coverUrl}")`;
+        coverBox.style.backgroundSize = "cover";
+        coverBox.style.backgroundPosition = "center";
+      }
+    }
+
+    function calcCompletion(role, data) {
+      const fields = role === "facility"
+        ? [data.name, data.sector, data.city, data.contact, data.bio, data.avatarUrl]
+        : [data.full_name, data.specialty, data.city, data.contact, data.skills, data.bio, data.avatarUrl];
+      const filled = fields.filter(v => typeof v === "string" && v.trim().length > 0).length;
+      return Math.round((filled / fields.length) * 100);
+    }
+
+    function renderProfileData() {
+      const role = getRole();
+      const acc = readJson(ACCOUNT_KEY, {});
+
+      if (role === "facility") {
+        const d = readJson(FAC_DATA_KEY, {
+          name: acc.full_name || "",
+          sector: "", city: "", contact: acc.email || "", bio: ""
+        });
+        const form = document.getElementById("facility-quick-form");
+        if (form) {
+          form.name.value = d.name || "";
+          form.sector.value = d.sector || "";
+          form.city.value = d.city || "";
+          form.contact.value = d.contact || "";
+          form.bio.value = d.bio || "";
+        }
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val || "—"; };
+        setTxt("fac-name", d.name);
+        setTxt("fac-sector", d.sector);
+        setTxt("fac-city", d.city);
+        setTxt("fac-contact", d.contact);
+        setTxt("fac-bio", d.bio || "أضف نبذة احترافية تعكس رؤية المنشأة ومشاريعها.");
+        setTxt("profile-display-name", d.name || "منشأة مسجّلة");
+        setTxt("stat-city-val", d.city || "غير محدد");
+        setTxt("stat-completion-val", calcCompletion("facility", d) + "%");
+      } else {
+        const d = readJson(WRK_DATA_KEY, {
+          full_name: acc.full_name || "",
+          specialty: "", city: "", contact: acc.email || "", skills: "", bio: ""
+        });
+        const form = document.getElementById("worker-quick-form");
+        if (form) {
+          form.full_name.value = d.full_name || "";
+          form.specialty.value = d.specialty || "";
+          form.city.value = d.city || "";
+          form.contact.value = d.contact || "";
+          form.skills.value = d.skills || "";
+          form.bio.value = d.bio || "";
+        }
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val || "—"; };
+        setTxt("wrk-name", d.full_name);
+        setTxt("wrk-role", d.specialty);
+        setTxt("wrk-city", d.city);
+        setTxt("wrk-contact", d.contact);
+        setTxt("wrk-bio", d.bio || "اكتب ملخصاً مهنياً يبرز خبرتك وأبرز المشاريع.");
+        setTxt("profile-display-name", d.full_name || "ملف مهني");
+        setTxt("stat-city-val", d.city || "غير محدد");
+        setTxt("stat-completion-val", calcCompletion("worker", d) + "%");
+
+        const skillsBox = document.getElementById("wrk-skills");
+        if (skillsBox) {
+          const tags = (d.skills || "").split(",").map(s => s.trim()).filter(Boolean);
+          skillsBox.innerHTML = tags.length
+            ? tags.map(t => `<span class="px-3 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-100 text-xs font-bold">${t}</span>`).join("")
+            : "—";
+        }
+      }
+      renderMedia();
+    }
+
+    function bindImageUpload(inputId, field) {
+      const input = document.getElementById(inputId);
+      if (!input) return;
+      input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const role = getRole();
+          const key = role === "facility" ? FAC_DATA_KEY : WRK_DATA_KEY;
+          const current = readJson(key, {});
+          current[field] = reader.result;
+          writeJson(key, current);
+          renderProfileData();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    document.addEventListener("submit", (e) => {
+      if (e.target.id === "facility-quick-form") {
+        e.preventDefault();
+        const f = e.target;
+        const prev = readJson(FAC_DATA_KEY, {});
+        const next = {
+          ...prev,
+          name: f.name.value.trim(),
+          sector: f.sector.value.trim(),
+          city: f.city.value.trim(),
+          contact: f.contact.value.trim(),
+          bio: f.bio.value.trim(),
+        };
+        writeJson(FAC_DATA_KEY, next);
+        const acc = readJson(ACCOUNT_KEY, {});
+        writeJson(ACCOUNT_KEY, { ...acc, full_name: next.name || acc.full_name, account_type: "facility" });
+        renderProfileData();
+      }
+
+      if (e.target.id === "worker-quick-form") {
+        e.preventDefault();
+        const f = e.target;
+        const prev = readJson(WRK_DATA_KEY, {});
+        const next = {
+          ...prev,
+          full_name: f.full_name.value.trim(),
+          specialty: f.specialty.value.trim(),
+          city: f.city.value.trim(),
+          contact: f.contact.value.trim(),
+          skills: f.skills.value.trim(),
+          bio: f.bio.value.trim(),
+        };
+        writeJson(WRK_DATA_KEY, next);
+        const acc = readJson(ACCOUNT_KEY, {});
+        writeJson(ACCOUNT_KEY, { ...acc, full_name: next.full_name || acc.full_name, account_type: "worker" });
+        renderProfileData();
+      }
+    });
+
+    bindImageUpload("profile-avatar-input", "avatarUrl");
+    bindImageUpload("profile-cover-input", "coverUrl");
+
+    document.addEventListener("DOMContentLoaded", renderProfileData);
+    window.addEventListener("load", renderProfileData);
+    document.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")?.textContent?.includes("الصفحة الشخصية")) {
+        setTimeout(renderProfileData, 80);
+      }
+    });
+  })();
+</script>
 </head>
 <body class="min-h-screen flex flex-col">
 
-  <!-- Header -->
-  <header class="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-      <button type="button" onclick="navigateTo('home')" class="flex items-center gap-2.5 text-start shrink-0 focus:outline-none">
-        <span class="w-9 h-9 rounded-xl bg-emerald-800 text-white flex items-center justify-center shadow-sm">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2" y="7" width="20" height="14" rx="2"></rect>
-            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"></path>
-            <path d="M12 12v4"></path>
-            <path d="M10 14h4"></path>
-          </svg>
-        </span>
-        <span class="font-bold text-slate-900 text-lg">مهنة</span>
-      </button>
+  <!-- Main Content -->
+  <main class="flex-1">
+    <section id="view-profile" class="view-section hidden max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6" aria-label="الصفحة الشخصية">
+  <!-- الغلاف والهوية الاحترافية (مشترك ويتكيف حسب نوع الحساب) -->
+   <input type="file" id="profile-avatar-input" accept="image/*" class="hidden" />
+<input type="file" id="profile-cover-input" accept="image/*" class="hidden" />
 
-      <!-- Auth Controls in Header -->
-      <div class="flex items-center gap-2 shrink-0">
-        <span id="auth-user-email" class="hidden sm:inline text-sm text-slate-600 font-medium"></span>
-
-        <button
-          type="button"
-          id="auth-open-btn"
-          class="px-4 py-2 rounded-xl bg-emerald-800 text-white text-sm font-medium hover:bg-emerald-900 transition shadow-sm"
-        >
-          تسجيل الدخول
-        </button>
-
-        <button
-          type="button"
-          id="auth-logout-btn"
-          class="hidden px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-sm font-medium hover:bg-slate-50 transition"
-        >
-          تسجيل الخروج
+<div class="flex flex-wrap items-center gap-2">
+  <button type="button" onclick="document.getElementById('profile-avatar-input').click()" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 transition">
+    تغيير الصورة
+  </button>
+  <button type="button" onclick="document.getElementById('profile-cover-input').click()" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 transition">
+    تغيير الغلاف
+  </button>
+</div>
+  <div class="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+    <!-- Banner / Cover -->
+    <div id="profile-cover" class="h-36 sm:h-44 bg-gradient-to-l from-emerald-900 via-emerald-800 to-teal-700 relative">
+      <div class="absolute inset-0 opacity-15" style="background-image: radial-gradient(#ffffff 1px, transparent 1px); background-size: 18px 18px;"></div>
+      <div class="absolute top-4 left-4 flex items-center gap-2">
+        <span id="profile-role-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-white/95 text-emerald-900 shadow-sm">حساب منشأة</span>
+        <button type="button" id="mihna-logout-btn" class="px-3 py-1 rounded-full bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-bold transition shadow-sm">
+          تسجيل خروج
         </button>
       </div>
     </div>
-  </header>
 
-  <!-- Main Content -->
-  <main class="flex-1">
+    <!-- Header Info -->
+    <div class="px-6 sm:px-8 pb-6">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 -mt-12 relative z-10">
+        <div class="flex items-end gap-4">
+          <!-- Avatar / Logo -->
+          <div id="profile-avatar" class="w-24 h-24 rounded-2xl bg-emerald-950 text-white border-4 border-white shadow-md flex items-center justify-center text-3xl font-black shrink-0">
+            م
+          </div>
+          <div class="pb-1">
+            <h1 id="profile-display-name" class="text-2xl font-extrabold text-slate-900">اسم الحساب</h1>
+            <p id="profile-role-subtitle" class="text-sm text-slate-500 mt-0.5">يتم عرض البورتفوليو تلقائياً حسب نوع حسابك.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' })" class="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 transition">
+            تعديل البيانات
+          </button>
+          <button type="button" id="profile-share-btn" class="px-4 py-2 rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 transition">
+            مشاركة البورتفوليو
+          </button>
+        </div>
+      </div>
+
+      <!-- شريط الإحصائيات السريعة -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-5 border-t border-slate-100">
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+          <div id="stat-primary-val" class="text-xl font-black text-emerald-900">0</div>
+          <div id="stat-primary-label" class="text-xs text-slate-500 mt-0.5">الطلبات / المتقدمون</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+          <div id="stat-secondary-val" class="text-xl font-black text-slate-900">موثّق</div>
+          <div id="stat-secondary-label" class="text-xs text-slate-500 mt-0.5">حالة الحساب</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+          <div id="stat-city-val" class="text-sm font-bold text-slate-800 mt-1">—</div>
+          <div class="text-xs text-slate-500 mt-1">المدينة</div>
+        </div>
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+          <div id="stat-completion-val" class="text-xl font-black text-amber-600">80%</div>
+          <div class="text-xs text-slate-500 mt-0.5">اكتمال الملف</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= بورتفوليو المنشأة ================= -->
+  <div id="view-facility-dashboard" class="hidden space-y-6" aria-label="لوحة تحكم المنشأة">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- العمود الرئيسي -->
+      <div class="lg:col-span-2 space-y-6">
+        <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-extrabold text-slate-900">نبذة عن المنشأة</h2>
+            <button type="button" id="facility-refresh-btn" class="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 transition">
+              تحديث البيانات
+            </button>
+          </div>
+          <p id="fac-bio" class="text-slate-600 leading-relaxed text-sm">أضف نبذة احترافية تعكس رؤية المنشأة ومشاريعها وبيئة العمل فيها.</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">اسم المنشأة</div>
+              <div id="fac-name" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">القطاع / النشاط</div>
+              <div id="fac-sector" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">التواصل / السجل</div>
+              <div id="fac-contact" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+          </div>
+          <span id="fac-city" class="hidden">—</span>
+        </div>
+
+        <!-- المتقدمون -->
+        <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
+          <div class="flex items-center justify-between gap-4 mb-4">
+            <h3 class="text-lg font-extrabold text-slate-900">المتقدمون للمنشأة</h3>
+            <span id="facility-applicants-count" class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">0 متقدم</span>
+          </div>
+          <div id="facility-applicants-list" class="space-y-3"></div>
+        </div>
+      </div>
+
+      <!-- نموذج التعديل الجانبي -->
+      <form id="facility-quick-form" class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-3 h-fit">
+        <h3 class="text-base font-extrabold text-slate-900">تحرير بيانات المنشأة</h3>
+        <input type="text" name="name" placeholder="اسم المنشأة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-emerald-700" />
+        <input type="text" name="sector" placeholder="القطاع (مثال: تقنية، مقاولات، تجارة)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-emerald-700" />
+        <input type="text" name="city" placeholder="المدينة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-emerald-700" />
+        <input type="text" name="contact" placeholder="هاتف أو بريد التواصل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-emerald-700" />
+        <textarea name="bio" rows="4" placeholder="نبذة مختصرة عن المنشأة ومجالات عملها..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-emerald-700"></textarea>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 transition">حفظ التعديلات</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= بورتفوليو العامل ================= -->
+  <div id="view-worker-dashboard" class="hidden space-y-6" aria-label="الصفحة الشخصية للعامل">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- العمود الرئيسي -->
+      <div class="lg:col-span-2 space-y-6">
+        <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-extrabold text-slate-900">النبذة المهنية والخبرات</h2>
+            <button type="button" id="worker-refresh-btn" class="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 text-xs font-bold hover:bg-blue-100 transition">
+              تحديث الصفحة
+            </button>
+          </div>
+          <p id="wrk-bio" class="text-slate-600 leading-relaxed text-sm">اكتب ملخصاً مهنياً يبرز خبرتك وأبرز المشاريع أو المهام التي أنجزتها.</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">الاسم الكامل</div>
+              <div id="wrk-name" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">التخصص / المهنة</div>
+              <div id="wrk-role" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div class="text-xs text-slate-500">التواصل</div>
+              <div id="wrk-contact" class="font-bold text-slate-900 mt-1 text-sm">—</div>
+            </div>
+          </div>
+          <span id="wrk-city" class="hidden">—</span>
+
+          <div class="pt-2">
+            <div class="text-xs font-bold text-slate-500 mb-2">المهارات</div>
+            <div id="wrk-skills" class="flex flex-wrap gap-2 text-sm text-slate-700">—</div>
+          </div>
+        </div>
+
+        <!-- طلبات التواصل -->
+        <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
+          <div class="flex items-center justify-between gap-4 mb-4">
+            <h3 class="text-lg font-extrabold text-slate-900">رسائل وطلبات التواصل من المنشآت</h3>
+            <span id="worker-messages-count" class="px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">0 طلب</span>
+          </div>
+          <div id="worker-messages-list" class="space-y-3"></div>
+        </div>
+      </div>
+
+      <!-- نموذج التعديل الجانبي -->
+      <form id="worker-quick-form" class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-3 h-fit">
+        <h3 class="text-base font-extrabold text-slate-900">تحرير بيانات البورتفوليو</h3>
+        <input type="text" name="full_name" placeholder="الاسم الكامل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700" />
+        <input type="text" name="specialty" placeholder="المهنة / التخصص" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700" />
+        <input type="text" name="city" placeholder="المدينة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700" />
+        <input type="text" name="contact" placeholder="رقم الهاتف أو البريد" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700" />
+        <input type="text" name="skills" placeholder="المهارات (مفصولة بفاصلة)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700" />
+        <textarea name="bio" rows="4" placeholder="نبذة تعريفية عنك وعن أبرز خبراتك..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-sm outline-none focus:border-blue-700"></textarea>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-800 text-white text-sm font-bold hover:bg-emerald-900 transition">حفظ البورتفوليو</button>
+      </form>
+    </div>
+  </div>
+</section>
+    
     <!-- محتوى منصتك الأساسي يوضع هنا -->
   </main>
 
@@ -100,6 +693,63 @@
       </p>
 
       <form id="login-form" class="space-y-4">
+        <!-- حقول إضافية تظهر فقط عند إنشاء حساب جديد -->
+<div id="signup-extra-fields" class="hidden space-y-4">
+  <div>
+    <label for="auth-full-name" class="block text-sm font-medium text-slate-700 mb-1">
+      الاسم الكامل
+    </label>
+    <input
+      id="auth-full-name"
+      name="full_name"
+      type="text"
+      placeholder="مثال: أحمد سالم"
+      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+    />
+  </div>
+
+  <div>
+    <label for="auth-phone" class="block text-sm font-medium text-slate-700 mb-1">
+      رقم الهاتف / واتساب
+    </label>
+    <input
+      id="auth-phone"
+      name="phone"
+      type="tel"
+      placeholder="77xxxxxxx"
+      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+    />
+  </div>
+
+  <div class="grid grid-cols-2 gap-3">
+    <div>
+      <label for="auth-role" class="block text-sm font-medium text-slate-700 mb-1">
+        نوع الحساب
+      </label>
+      <select
+        id="auth-role"
+        name="role"
+        class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+      >
+        <option value="worker">عامل / مهني</option>
+        <option value="employer">صاحب عمل</option>
+      </select>
+    </div>
+
+    <div>
+      <label for="auth-city" class="block text-sm font-medium text-slate-700 mb-1">
+        المدينة
+      </label>
+      <input
+        id="auth-city"
+        name="city"
+        type="text"
+        placeholder="مثال: سيئون"
+        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800/20 focus:border-emerald-800"
+      />
+    </div>
+  </div>
+</div>
         <div>
           <label for="auth-email" class="block text-sm font-medium text-slate-700 mb-1">
             البريد الإلكتروني
@@ -335,64 +985,302 @@
       }
     });
   </script>
+  <script>
+  (function () {
+    const ROLE_KEY = "mihna_account_role_v1";
+    const ACCOUNT_KEY = "mihna_registered_account_v1";
+
+    function getAccountRole() {
+      let acc = null;
+      try {
+        acc = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "null");
+      } catch {}
+      const role = acc?.account_type || localStorage.getItem(ROLE_KEY);
+      if (role === "facility" || role === "worker") {
+        if (!acc || acc.account_type !== role) {
+          localStorage.setItem(
+            ACCOUNT_KEY,
+            JSON.stringify({
+              id: acc?.id || "local_" + Date.now(),
+              email: acc?.email || "",
+              full_name: acc?.full_name || "",
+              account_type: role,
+            })
+          );
+        }
+        return role;
+      }
+      return null;
+    }
+
+    function applyProfileRoleUI() {
+      function syncPortfolioHeader(role) {
+  const isFac = role === "facility";
+  const nameEl = document.getElementById(isFac ? "fac-name" : "wrk-name");
+  const cityEl = document.getElementById(isFac ? "fac-city" : "wrk-city");
+  const displayName = nameEl?.textContent?.trim();
+  const displayCity = cityEl?.textContent?.trim();
+
+  const headerName = document.getElementById("profile-display-name");
+  const avatar = document.getElementById("profile-avatar");
+  const statCity = document.getElementById("stat-city-val");
+  const statPrimaryLabel = document.getElementById("stat-primary-label");
+  const cover = document.getElementById("profile-cover");
+
+  if (headerName) headerName.textContent = displayName && displayName !== "—" ? displayName : (isFac ? "منشأة مسجّلة" : "ملف مهني");
+  if (avatar) avatar.textContent = (headerName?.textContent || "م").trim().charAt(0);
+  if (statCity) statCity.textContent = displayCity && displayCity !== "—" ? displayCity : "غير محدد";
+  if (statPrimaryLabel) statPrimaryLabel.textContent = isFac ? "المتقدمون للمنشأة" : "طلبات التواصل";
+
+  if (cover) {
+    cover.className = isFac
+      ? "h-36 sm:h-44 bg-gradient-to-l from-emerald-900 via-emerald-800 to-teal-700 relative"
+      : "h-36 sm:h-44 bg-gradient-to-l from-slate-900 via-blue-900 to-indigo-800 relative";
+  }
+
+  // تحويل المهارات إلى وسوم أنيقة (Tags) للعامل
+  if (!isFac) {
+    const skillsBox = document.getElementById("wrk-skills");
+    if (skillsBox && skillsBox.textContent && skillsBox.textContent.includes(",")) {
+      const tags = skillsBox.textContent.split(",").map(s => s.trim()).filter(Boolean);
+      skillsBox.innerHTML = tags.map(t => `<span class="px-3 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-100 text-xs font-bold">${t}</span>`).join("");
+    }
+  }
+}
+      const role = getAccountRole();
+      const badge = document.getElementById("profile-role-badge");
+      const subtitle = document.getElementById("profile-role-subtitle");
+      const fac = document.getElementById("view-facility-dashboard");
+      const wrk = document.getElementById("view-worker-dashboard");
+
+      if (!role) return;
+
+      if (badge) {
+        badge.textContent = role === "facility" ? "حساب منشأة" : "حساب عامل";
+        badge.className =
+          role === "facility"
+            ? "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
+            : "px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800";
+      }
+
+      if (subtitle) {
+        subtitle.textContent =
+          role === "facility"
+            ? "لوحة تحكم المنشأة لإدارة البيانات وطلبات المتقدمين."
+            : "لوحة العامل لمتابعة الملف المهني وطلبات التواصل.";
+      }
+
+      if (fac) {
+        fac.classList.toggle("hidden", role !== "facility");
+        fac.style.display = role === "facility" ? "block" : "none";
+      }
+      if (wrk) {
+        wrk.classList.toggle("hidden", role !== "worker");
+        wrk.style.display = role === "worker" ? "block" : "none";
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", applyProfileRoleUI);
+    window.addEventListener("load", applyProfileRoleUI);
+    document.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")?.textContent?.includes("الصفحة الشخصية")) {
+        setTimeout(applyProfileRoleUI, 50);
+      }
+    });
+  })();
+</script>
+<script>
+  (function () {
+    const ROLE_KEY = "mihna_account_role_v1";
+    const ACCOUNT_KEY = "mihna_registered_account_v1";
+
+    function saveRole(role, extra = {}) {
+      if (role !== "facility" && role !== "worker") return;
+      localStorage.setItem(ROLE_KEY, role);
+      let acc = {};
+      try {
+        acc = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "{}") || {};
+      } catch {}
+      localStorage.setItem(
+        ACCOUNT_KEY,
+        JSON.stringify({
+          ...acc,
+          ...extra,
+          id: extra.id || acc.id || "local_" + Date.now(),
+          account_type: role,
+        })
+      );
+    }
+
+    function getAccountRole() {
+      const roleOnly = localStorage.getItem(ROLE_KEY);
+      let acc = null;
+      try {
+        acc = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "null");
+      } catch {}
+
+      // الأولوية لقيمة الدور المحدّثة إذا كانت صالحة
+      const role =
+        roleOnly === "facility" || roleOnly === "worker"
+          ? roleOnly
+          : acc?.account_type === "facility" || acc?.account_type === "worker"
+          ? acc.account_type
+          : null;
+
+      if (role && (!acc || acc.account_type !== role)) {
+        saveRole(role, acc || {});
+      }
+      return role;
+    }
+
+    function applyProfileRoleUI() {
+      const role = getAccountRole();
+      const badge = document.getElementById("profile-role-badge");
+      const subtitle = document.getElementById("profile-role-subtitle");
+      const fac = document.getElementById("view-facility-dashboard");
+      const wrk = document.getElementById("view-worker-dashboard");
+
+      if (!role) return;
+
+      if (badge) {
+        badge.textContent = role === "facility" ? "حساب منشأة" : "حساب عامل";
+        badge.className =
+          role === "facility"
+            ? "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800"
+            : "px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800";
+      }
+
+      if (subtitle) {
+        subtitle.textContent =
+          role === "facility"
+            ? "لوحة تحكم المنشأة لإدارة البيانات وطلبات المتقدمين."
+            : "لوحة العامل لمتابعة الملف المهني وطلبات التواصل.";
+      }
+
+      if (fac) {
+        fac.classList.toggle("hidden", role !== "facility");
+        fac.style.display = role === "facility" ? "block" : "none";
+      }
+      if (wrk) {
+        wrk.classList.toggle("hidden", role !== "worker");
+        wrk.style.display = role === "worker" ? "block" : "none";
+      }
+    }
+
+    // عند تغيير اختيار نوع الحساب في أي نموذج تسجيل
+    document.addEventListener("change", (e) => {
+      const el = e.target;
+      if (
+        el.matches("input[name='account_type'], select[name='account_type'], input[name='role'], select[name='role']")
+      ) {
+        const val = el.value;
+        if (val === "facility" || val === "worker") {
+          saveRole(val);
+        }
+      }
+    });
+
+    // عند الضغط على تسجيل الخروج: مسح المفتاحين معاً
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("#mihna-logout-btn, button, a");
+      if (!btn) return;
+      const text = (btn.textContent || "").trim();
+      if (btn.id === "mihna-logout-btn" || text === "خروج" || text === "تسجيل خروج") {
+        localStorage.removeItem(ROLE_KEY);
+        localStorage.removeItem(ACCOUNT_KEY);
+        return;
+      }
+      if (text.includes("الصفحة الشخصية")) {
+        setTimeout(applyProfileRoleUI, 50);
+      }
+    });
+
+    document.addEventListener("DOMContentLoaded", applyProfileRoleUI);
+    window.addEventListener("load", applyProfileRoleUI);
+    window.addEventListener("storage", applyProfileRoleUI);
+  })();
+</script>
 </body>
 </html>
-        <div>
-          <span class="block text-lg font-extrabold text-emerald-900 leading-none">مهنة</span>
-          <span class="block text-[11px] text-slate-500 mt-0.5">السعودية × اليمن</span>
-        </div>
+        <header class="sticky top-0 z-40 w-full bg-white border-b border-slate-200">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+    <!-- 1. اللوغو -->
+    <button
+      type="button"
+      data-nav="home"
+      onclick="navigateTo('home')"
+      class="flex items-center gap-2.5 shrink-0 whitespace-nowrap text-start"
+    >
+      <span class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-emerald-800 text-white font-bold">
+        م
+      </span>
+      <span class="leading-none">
+        <span class="block text-lg font-extrabold text-emerald-900">مهنة</span>
+        <span class="block text-[11px] text-slate-500 mt-0.5">السعودية × اليمن</span>
+      </span>
+    </button>
+
+    <!-- 2. روابط الناف بار في نفس السطر -->
+    <nav class="hidden lg:flex items-center gap-1 whitespace-nowrap" aria-label="التنقل الرئيسي">
+      <button type="button" data-nav="home" onclick="navigateTo('home')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">الرئيسية</button>
+      <button type="button" data-nav="browse" onclick="navigateTo('browse')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">تصفّح الكفاءات</button>
+      <button type="button" data-nav="jobs" onclick="navigateTo('jobs')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
+        <span>وظائف الشركات</span>
+        <span id="nav-jobs-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums">0</span>
       </button>
+      <button type="button" data-nav="register" onclick="navigateTo('register')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">سجّل كعامل</button>
+      <button type="button" data-nav="orders" onclick="navigateTo('orders')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
+        <span>طلباتي</span>
+        <span id="nav-orders-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold tabular-nums">0</span>
+      </button>
+      <button type="button" data-nav="admin" onclick="navigateTo('admin')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
+        <span>لوحة الإدارة</span>
+        <span id="nav-pending-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums">0</span>
+      </button>
+      <button type="button" data-nav="profile" onclick="navigateTo('profile')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">
+  الصفحة الشخصية
+</button>
+    </nav>
 
-      <nav class="hidden lg:flex items-center gap-1" aria-label="التنقل الرئيسي">
-        <button type="button" data-nav="home" onclick="navigateTo('home')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">الرئيسية</button>
-        <button type="button" data-nav="browse" onclick="navigateTo('browse')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">تصفّح الكفاءات</button>
-        <button type="button" data-nav="jobs" onclick="navigateTo('jobs')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
-          <span>وظائف الشركات</span>
-          <span id="nav-jobs-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums">0</span>
-        </button>
-        <button type="button" data-nav="register" onclick="navigateTo('register')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap">سجّل كعامل</button>
-        <button type="button" data-nav="orders" onclick="navigateTo('orders')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
-          <span>طلباتي</span>
-          <span id="nav-orders-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-amber-100 text-amber-800 font-bold tabular-nums">0</span>
-        </button>
-        <button type="button" data-nav="admin" onclick="navigateTo('admin')" class="nav-btn px-3 py-2 rounded-lg text-sm text-slate-600 hover:text-emerald-800 hover:bg-emerald-50 transition whitespace-nowrap flex items-center gap-1.5">
-          <span>لوحة الإدارة</span>
-          <span id="nav-pending-count" class="px-1.5 py-0.5 text-[11px] rounded-full bg-emerald-100 text-emerald-800 font-bold tabular-nums">0</span>
-        </button>
-      </nav>
-
-      <div class="flex items-center gap-2">
-        <button type="button" onclick="openPostJobView()" class="hidden sm:inline-flex items-center gap-1.5 bg-emerald-800 hover:bg-emerald-900 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-sm transition whitespace-nowrap">
-          <i data-lucide="building-2" class="w-4 h-4"></i>
-          <span>سجّل منشأتك</span>
-        </button>
-        <button type="button" id="mobile-menu-btn" onclick="toggleMobileMenu()" aria-label="فتح القائمة" class="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50">
-          <i data-lucide="menu" class="w-5 h-5"></i>
-        </button>
-      </div>
-    </div>
-
-    <div id="mobile-menu" class="hidden lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1">
-      <button type="button" data-nav="home" onclick="navigateTo('home'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">الرئيسية</button>
-      <button type="button" data-nav="browse" onclick="navigateTo('browse'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">تصفّح الكفاءات</button>
-      <button type="button" data-nav="jobs" onclick="navigateTo('jobs'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">وظائف الشركات والمتاجر</button>
-      <button type="button" data-nav="register" onclick="navigateTo('register'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">سجّل كعامل</button>
-      <button type="button" data-nav="orders" onclick="navigateTo('orders'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">طلباتي والمدفوعات</button>
-      <button type="button" data-nav="admin" onclick="navigateTo('admin'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">لوحة الإدارة</button>
-    </div>
-  </header>
-
-  <!-- Connection Status Banner -->
-  <div id="connection-banner" class="bg-amber-50 border-b border-amber-200/80">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
-      <div class="flex items-center gap-2">
-        <span id="connection-dot" class="inline-block w-2 h-2 rounded-full bg-amber-500"></span>
-        <span id="connection-text">نسخة جاهزة للربط مع <strong>Supabase</strong> — ضع مفاتيحك في قسم <code dir="ltr" class="font-mono bg-amber-100 px-1 rounded">MIHNA_CONFIG</code> أعلى الكود لتشغيلها حياً (تعمل حالياً ببيانات تجريبية).</span>
-      </div>
-      <button type="button" id="banner-reset-btn" onclick="resetDemoData()" class="underline font-semibold hover:text-amber-700">إعادة تعيين البيانات</button>
+    <!-- 3. زر تسجيل الدخول + زر قائمة الجوال -->
+    <div class="flex items-center gap-2 shrink-0 whitespace-nowrap">
+      <span id="auth-user-email" class="hidden sm:inline text-xs text-slate-600 max-w-[160px] truncate"></span>
+      <button
+        id="auth-open-btn"
+        type="button"
+        onclick="openAuthModal('login')"
+        class="px-4 py-2 rounded-lg bg-emerald-800 text-white text-sm font-semibold hover:bg-emerald-900 transition whitespace-nowrap"
+      >
+        تسجيل الدخول
+      </button>
+      <button
+        id="auth-logout-btn"
+        type="button"
+        class="hidden px-3 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm hover:bg-slate-50 transition whitespace-nowrap"
+      >
+        خروج
+      </button>
+      <button
+        id="mobile-menu-btn"
+        type="button"
+        class="lg:hidden px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-700 whitespace-nowrap"
+        aria-label="القائمة"
+      >
+        القائمة
+      </button>
     </div>
   </div>
 
+  <!-- قائمة الجوال -->
+  <div id="mobile-menu" class="hidden lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1">
+    <button type="button" data-nav="home" onclick="navigateTo('home'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">الرئيسية</button>
+    <button type="button" data-nav="browse" onclick="navigateTo('browse'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">تصفّح الكفاءات</button>
+    <button type="button" data-nav="jobs" onclick="navigateTo('jobs'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">وظائف الشركات والمتاجر</button>
+    <button type="button" data-nav="register" onclick="navigateTo('register'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">سجّل كعامل</button>
+    <button type="button" data-nav="orders" onclick="navigateTo('orders'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">طلباتي والمدفوعات</button>
+    <button type="button" data-nav="admin" onclick="navigateTo('admin'); toggleMobileMenu(false)" class="nav-btn w-full text-start px-3 py-2.5 rounded-lg text-sm text-slate-700">لوحة الإدارة</button>
+  </div>
+</header>
   <main class="flex-1 w-full">
 
     <!-- VIEW: HOME -->
@@ -488,6 +1376,18 @@
         </div>
       </div>
     </section>
+    <!-- VIEW: FULL DEDICATED WORKER PROFILE PAGE -->
+    <section id="view-candidate-profile" class="view-section hidden fade-in max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+  <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+    <button type="button" onclick="navigateTo('browse')" class="inline-flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-emerald-800 bg-white border border-slate-200 px-4 py-2 rounded-xl shadow-sm transition">
+      <i data-lucide="arrow-right" class="w-4 h-4"></i>
+      <span>العودة إلى قائمة الكفاءات</span>
+    </button>
+    <span class="text-xs text-slate-500">صفحة الملف المهني الكامل للمرشح</span>
+  </div>
+  <div id="profile-page-content"></div>
+</section>
+
 
     <!-- VIEW: BROWSE WORKERS -->
     <section id="view-browse" class="view-section hidden fade-in max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -548,18 +1448,7 @@
       </div>
     </section>
 
-    <!-- VIEW: FULL DEDICATED WORKER PROFILE PAGE -->
-    <section id="view-profile" class="view-section hidden fade-in max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-      <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <button type="button" onclick="navigateTo('browse')" class="inline-flex items-center gap-2 text-sm font-bold text-slate-700 hover:text-emerald-800 bg-white border border-slate-200 px-4 py-2 rounded-xl shadow-sm transition">
-          <i data-lucide="arrow-right" class="w-4 h-4"></i>
-          <span>العودة إلى قائمة الكفاءات</span>
-        </button>
-        <span class="text-xs text-slate-500">صفحة الملف المهني الكامل للمرشح</span>
-      </div>
-      <div id="profile-page-content"></div>
-    </section>
-
+    
     <!-- VIEW: EMPLOYER JOBS & BUSINESS REGISTRATION -->
     <section id="view-jobs" class="view-section hidden fade-in max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
