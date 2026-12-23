@@ -1,7 +1,5 @@
 -- =========================================================================
 -- 1. دالة التحقق من صلاحيات الأدمن (تعتمد على app_metadata الآمنة في JWT)
--- لتعيين أدمن: يتم ذلك من لوحة Supabase أو عبر Service Role / Edge Function
--- مثال: app_metadata = { "role": "admin" }
 -- =========================================================================
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN
@@ -14,7 +12,7 @@ AS $$
 $$;
 
 -- =========================================================================
--- 2. الجداول الأساسية مع القيود (Constraints) وحقول الملكية المستقبلية
+-- 2. الجداول الأساسية مع القيود (Constraints) وحقول الملكية
 -- =========================================================================
 
 -- جدول العمال / مقدمي الخدمة
@@ -30,6 +28,7 @@ CREATE TABLE IF NOT EXISTS public.workers (
   rating NUMERIC(2,1) NOT NULL DEFAULT 5.0 CHECK (rating >= 0.0 AND rating <= 5.0),
   phone_private TEXT NOT NULL,
   photo_url TEXT,
+  photo_path TEXT,
   education TEXT,
   skills TEXT[] DEFAULT '{}',
   bio TEXT,
@@ -38,7 +37,10 @@ CREATE TABLE IF NOT EXISTS public.workers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- View عامة للعمال المعتمدين فقط (بدون رقم الهاتف الخاص أو owner_id)
+ALTER TABLE public.workers
+  ADD COLUMN IF NOT EXISTS photo_path TEXT;
+
+-- View عامة للعمال المعتمدين فقط (بدون رقم الهاتف الخاص أو owner_id أو photo_path)
 CREATE OR REPLACE VIEW public.workers_public AS
 SELECT
   id, name, title, category, city, experience, salary_sar,
@@ -67,7 +69,6 @@ CREATE TABLE IF NOT EXISTS public.jobs (
 );
 
 -- جدول طلبات التوظيف (التقديم على الوظائف)
--- ملاحظة: job_title و company_name يُحفظان كـ Snapshot تاريخي وقت التقديم
 CREATE TABLE IF NOT EXISTS public.applications (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   job_id UUID REFERENCES public.jobs(id) ON DELETE CASCADE,
@@ -82,7 +83,6 @@ CREATE TABLE IF NOT EXISTS public.applications (
 );
 
 -- جدول الطلبات والمدفوعات (توظيف عامل عبر باقة)
--- ملاحظة: worker_name يُحفظ كـ Snapshot تاريخي وقت إنشاء الطلب
 CREATE TABLE IF NOT EXISTS public.orders (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   worker_id UUID REFERENCES public.workers(id) ON DELETE SET NULL,
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
 );
 
 -- =========================================================================
--- 3. الفهارس (Indexes) لتحسين سرعة البحث والفلترة والربط
+-- 3. الفهارس (Indexes)
 -- =========================================================================
 CREATE INDEX IF NOT EXISTS idx_workers_status_city_cat ON public.workers(status, city, category);
 CREATE INDEX IF NOT EXISTS idx_workers_owner_id ON public.workers(owner_id);
@@ -112,7 +112,73 @@ CREATE INDEX IF NOT EXISTS idx_orders_worker_id ON public.orders(worker_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(status);
 
 -- =========================================================================
--- 4. تفعيل سياسات أمان الصفوف (Row Level Security)
+-- 4. دوال وTriggers حماية الحقول الحساسة عند التعديل
+-- =========================================================================
+CREATE OR REPLACE FUNCTION public.protect_worker_sensitive_fields()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.owner_id IS DISTINCT FROM OLD.owner_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at
+     OR NEW.rating IS DISTINCT FROM OLD.rating THEN
+    RAISE EXCEPTION 'غير مسموح بتعديل الحقول المحمية (id, owner_id, created_at, rating).';
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status <> 'pending' THEN
+    RAISE EXCEPTION 'لا يمكنك اعتماد إعلانك بنفسك.';
+  END IF;
+
+  IF OLD.status = 'approved' THEN
+    NEW.status := 'pending';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_worker_sensitive_fields ON public.workers;
+CREATE TRIGGER trg_protect_worker_sensitive_fields
+  BEFORE UPDATE ON public.workers
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_worker_sensitive_fields();
+
+CREATE OR REPLACE FUNCTION public.protect_job_owner_field()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.owner_id IS DISTINCT FROM OLD.owner_id
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'غير مسموح بتعديل ملكية الوظيفة.';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_job_owner_field ON public.jobs;
+CREATE TRIGGER trg_protect_job_owner_field
+  BEFORE UPDATE ON public.jobs
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_job_owner_field();
+
+-- =========================================================================
+-- 5. تفعيل RLS وسياسات الأمان
 -- =========================================================================
 ALTER TABLE public.workers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.jobs ENABLE ROW LEVEL SECURITY;
@@ -129,6 +195,22 @@ CREATE POLICY "Anyone can register a worker"
     AND (owner_id IS NULL OR owner_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "Owner can read own worker profile" ON public.workers;
+CREATE POLICY "Owner can read own worker profile"
+  ON public.workers FOR SELECT TO authenticated
+  USING (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS "Owner can update own worker profile" ON public.workers;
+CREATE POLICY "Owner can update own worker profile"
+  ON public.workers FOR UPDATE TO authenticated
+  USING (auth.uid() = owner_id)
+  WITH CHECK (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS "Owner can delete own worker profile" ON public.workers;
+CREATE POLICY "Owner can delete own worker profile"
+  ON public.workers FOR DELETE TO authenticated
+  USING (auth.uid() = owner_id);
+
 DROP POLICY IF EXISTS "Admin full access on workers" ON public.workers;
 CREATE POLICY "Admin full access on workers"
   ON public.workers FOR ALL TO authenticated
@@ -141,6 +223,11 @@ CREATE POLICY "Public can read active jobs"
   ON public.jobs FOR SELECT TO anon, authenticated
   USING (status = 'active');
 
+DROP POLICY IF EXISTS "Owner can read own jobs" ON public.jobs;
+CREATE POLICY "Owner can read own jobs"
+  ON public.jobs FOR SELECT TO authenticated
+  USING (auth.uid() = owner_id);
+
 DROP POLICY IF EXISTS "Anyone can post a job" ON public.jobs;
 CREATE POLICY "Anyone can post a job"
   ON public.jobs FOR INSERT TO anon, authenticated
@@ -148,6 +235,17 @@ CREATE POLICY "Anyone can post a job"
     status = 'active'
     AND (owner_id IS NULL OR owner_id = auth.uid())
   );
+
+DROP POLICY IF EXISTS "Owner can update own job" ON public.jobs;
+CREATE POLICY "Owner can update own job"
+  ON public.jobs FOR UPDATE TO authenticated
+  USING (auth.uid() = owner_id)
+  WITH CHECK (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS "Owner can delete own job" ON public.jobs;
+CREATE POLICY "Owner can delete own job"
+  ON public.jobs FOR DELETE TO authenticated
+  USING (auth.uid() = owner_id);
 
 DROP POLICY IF EXISTS "Admin full access on jobs" ON public.jobs;
 CREATE POLICY "Admin full access on jobs"
@@ -184,14 +282,14 @@ CREATE POLICY "Admin full access on orders"
   WITH CHECK (public.is_admin());
 
 -- =========================================================================
--- 5. إعداد تخزين الصور (Storage) مع تحديد الحجم والأنواع المسموحة
+-- 6. إعداد تخزين الصور (Storage: worker-photos)
 -- =========================================================================
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (
   'worker-photos',
   'worker-photos',
   true,
-  5242880, -- الحد الأقصى: 5 ميجابايت
+  5242880,
   ARRAY['image/jpeg', 'image/png', 'image/webp']
 )
 ON CONFLICT (id) DO UPDATE SET
@@ -207,6 +305,14 @@ DROP POLICY IF EXISTS "Anyone can upload worker photos" ON storage.objects;
 CREATE POLICY "Anyone can upload worker photos"
   ON storage.objects FOR INSERT TO anon, authenticated
   WITH CHECK (bucket_id = 'worker-photos');
+
+DROP POLICY IF EXISTS "Owner can delete own worker photos" ON storage.objects;
+CREATE POLICY "Owner can delete own worker photos"
+  ON storage.objects FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'worker-photos'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
 
 DROP POLICY IF EXISTS "Admin can manage worker photos" ON storage.objects;
 CREATE POLICY "Admin can manage worker photos"
